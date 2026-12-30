@@ -64,7 +64,22 @@
     tempStrings = [];
   }
 
-  function buildWhiteDotCGImage() {
+  function parseColor(hex) {
+    var clean = (typeof hex === "string" ? hex : "#FFFFFF")
+      .replace("#", "")
+      .trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) clean = "FFFFFF";
+    return r_msg2(
+      cls("UIColor"),
+      "colorWithRed:green:blue:alpha:",
+      parseInt(clean.slice(0, 2), 16) / 255.0,
+      parseInt(clean.slice(2, 4), 16) / 255.0,
+      parseInt(clean.slice(4, 6), 16) / 255.0,
+      1.0
+    );
+  }
+
+  function buildWhiteDotCGImage(uiColor) {
     var customPath = r_pref_str("customImagePath");
     if (customPath && customPath.trim().length > 0) {
       var diskImg = r_msg2(
@@ -91,62 +106,98 @@
     var img = r_msg2(cls("UIImage"), "imageWithData:", data);
     if (!valid(img)) return 0;
 
+    if (valid(uiColor) && r_responds(img, "imageWithTintColor:")) {
+      var tinted = r_msg2(img, "imageWithTintColor:", uiColor);
+      if (valid(tinted)) img = tinted;
+    }
+
     var cg = r_msg2(img, "CGImage");
     return valid(cg) ? cg : 0;
   }
 
-  function pickScene(app) {
-    if (!valid(app) || !r_responds(app, "connectedScenes")) return 0;
-    var scenes = r_msg2(app, "connectedScenes");
-    if (!valid(scenes)) return 0;
-    var all = r_msg2(scenes, "allObjects");
-    if (!valid(all)) return 0;
-    var count = r_msg2(all, "count") || 0;
-    var fallback = 0;
+  function pickTargetWindow(app) {
+    if (!valid(app)) return 0;
 
-    for (var i = 0; i < count; i++) {
-      var sc = r_msg2(all, "objectAtIndex:", i);
-      if (!valid(sc)) continue;
-      if (!valid(fallback)) fallback = sc;
-      if (r_responds(sc, "activationState")) {
-        var state = r_msg2(sc, "activationState");
-        if (state === 0 || state === "0") return sc;
+    if (r_responds(app, "keyWindow")) {
+      var kw = r_msg2_main(app, "keyWindow");
+      if (valid(kw)) return kw;
+    }
+
+    if (r_responds(app, "windows")) {
+      var wins = r_msg2_main(app, "windows");
+      if (valid(wins) && r_responds(wins, "count")) {
+        var cnt = r_msg2(wins, "count") || 0;
+        if (cnt > 0) {
+          var lastWin = r_msg2_main(wins, "objectAtIndex:", cnt - 1);
+          if (valid(lastWin)) return lastWin;
+        }
       }
     }
-    return fallback;
+
+    if (r_responds(app, "connectedScenes")) {
+      var scenes = r_msg2(app, "connectedScenes");
+      if (valid(scenes)) {
+        var all = r_msg2(scenes, "allObjects");
+        if (valid(all)) {
+          var count = r_msg2(all, "count") || 0;
+          var fallbackScene = 0;
+          for (var i = 0; i < count; i++) {
+            var sc = r_msg2(all, "objectAtIndex:", i);
+            if (!valid(sc)) continue;
+            if (!valid(fallbackScene)) fallbackScene = sc;
+            if (r_responds(sc, "activationState")) {
+              var state = r_msg2(sc, "activationState");
+              if (state === 0 || state === "0") {
+                fallbackScene = sc;
+                break;
+              }
+            }
+          }
+          if (valid(fallbackScene)) {
+            var allocWin = r_msg2_main(cls("UIWindow"), "alloc");
+            var sceneWin = r_msg2_main(allocWin, "initWithWindowScene:", fallbackScene);
+            if (valid(sceneWin)) return sceneWin;
+          }
+        }
+      }
+    }
+
+    var screen = r_msg2(cls("UIScreen"), "mainScreen");
+    var bounds = valid(screen) && r_responds(screen, "bounds")
+      ? r_msg2(screen, "bounds")
+      : 0;
+    if (valid(bounds)) {
+      var allocFallback = r_msg2_main(cls("UIWindow"), "alloc");
+      var frameWin = r_msg2_main(allocFallback, "initWithFrame:", bounds);
+      if (valid(frameWin)) return frameWin;
+    }
+
+    return 0;
   }
 
   try {
     r_msg2_main(cls("NSObject"), "class");
 
     var app = r_msg2(cls("UIApplication"), "sharedApplication");
-    var screen = r_msg2(cls("UIScreen"), "mainScreen");
-    var bounds = valid(screen) && r_responds(screen, "bounds")
-      ? r_msg2(screen, "bounds")
-      : 0;
-
-    var win = 0;
-    var scene = pickScene(app);
-    if (valid(scene)) {
-      win = r_msg2_main(
-        r_msg2_main(cls("UIWindow"), "alloc"),
-        "initWithWindowScene:",
-        scene
-      );
-    }
-    if (!valid(win) && valid(bounds)) {
-      win = r_msg2_main(
-        r_msg2_main(cls("UIWindow"), "alloc"),
-        "initWithFrame:",
-        bounds
-      );
-    }
-    if (!valid(win)) {
-      log(TAG + " Failed to create UIWindow.");
+    if (!valid(app)) {
+      log(TAG + " UIApplication unavailable.");
       return;
     }
 
-    var cgFlake = buildWhiteDotCGImage();
+    var win = pickTargetWindow(app);
+    if (!valid(win)) {
+      log(TAG + " Failed to resolve or allocate a UIWindow.");
+      return;
+    }
+
+    var rootLayer = r_msg2_main(win, "layer");
+    if (!valid(rootLayer)) {
+      log(TAG + " Target window has no layer.");
+      return;
+    }
+
+    var uiColor = parseColor(r_pref_str("flakeColor"));
+    var cgFlake = buildWhiteDotCGImage(uiColor);
     if (!valid(cgFlake)) {
       log(TAG + " No valid CGImage.");
       return;
@@ -171,8 +222,8 @@
     r_msg2_main(cell, "setXAcceleration:", wind);
     r_msg2_main(cell, "setSpinRange:", Math.PI * 2.0);
 
-    // Avoid KVC on UIScreen (throws NSUnknownKeyException on iOS 27)
-    var screenWidth = 430.0;
+    // No KVC on UIScreen (avoids NSUnknownKeyException / SIGABRT on iOS 27)
+    var emitterWidth = 430.0;
 
     var emitter = r_msg2_main(cls("CAEmitterLayer"), "layer");
     var kPosX = nsstr("emitterPosition.x");
@@ -181,9 +232,9 @@
     var kSizeH = nsstr("emitterSize.height");
 
     if (r_responds(emitter, "setValue:forKeyPath:")) {
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth / 2.0), kPosX);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth / 2.0), kPosX);
       r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(-50.0), kPosY);
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth), kSizeW);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth), kSizeW);
       r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(0.0), kSizeH);
     }
     r_msg2_main(emitter, "setEmitterShape:", nsstr("line"));
@@ -194,18 +245,19 @@
       r_msg2_main(cls("NSArray"), "arrayWithObject:", cell)
     );
 
-    if (valid(bounds)) r_msg2_main(win, "setFrame:", bounds);
-    r_msg2_main(win, "setWindowLevel:", 100000.0);
-    r_msg2_main(win, "setUserInteractionEnabled:", 0);
-    r_msg2_main(
-      win,
-      "setBackgroundColor:",
-      r_msg2_main(cls("UIColor"), "clearColor")
-    );
-    r_msg2_main(r_msg2_main(win, "layer"), "addSublayer:", emitter);
-    r_msg2_main(win, "setHidden:", 0);
+    if (r_responds(emitter, "setZPosition:")) {
+      r_msg2_main(emitter, "setZPosition:", 9999.0);
+    }
 
-    log(TAG + " Active (" + flakesCount + " white dots, w=" + screenWidth + ").");
+    if (r_responds(win, "setUserInteractionEnabled:")) {
+      r_msg2_main(win, "setUserInteractionEnabled:", 0);
+    }
+    if (r_responds(win, "setHidden:")) {
+      r_msg2_main(win, "setHidden:", 0);
+    }
+
+    r_msg2_main(rootLayer, "addSublayer:", emitter);
+    log(TAG + " Active (" + flakesCount + " white dots on window " + win + ").");
   } finally {
     cleanupStrings();
   }
