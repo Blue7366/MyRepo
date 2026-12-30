@@ -1,15 +1,15 @@
 {
-  "repoName": "My Cyanide Repo",
-  "author": "yourusername",
+  "repoName": "Blue7366's Cyanide Repo",
+  "author": "Blue7366",
   "tweaks": [
     {
-      "id": "com.yourusername.snoverlay2",
+      "id": "com.blue7366.snoverlay2",
       "name": "Snoverlay 2",
       "description": "Falling snow overlay across SpringBoard with customizable flake count, size, wind, and color.",
       "version": "1.0.0",
       "symbol": "snowflake",
-      "author": "ryannair05 (Cyanide port)",
-      "scriptURL": "https://github.io"
+      "author": "ryannair05 (Cyanide port by Blue7366)",
+      "scriptURL": "https://raw.githubusercontent.com/Blue7366/MyRepo/refs/heads/main/Snow.js"
     }
   ]
 }
