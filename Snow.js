@@ -121,7 +121,9 @@
 
     var app = r_msg2(cls("UIApplication"), "sharedApplication");
     var screen = r_msg2(cls("UIScreen"), "mainScreen");
-    var bounds = r_msg2(screen, "bounds");
+    var bounds = valid(screen) && r_responds(screen, "bounds")
+      ? r_msg2(screen, "bounds")
+      : 0;
 
     var win = 0;
     var scene = pickScene(app);
@@ -132,7 +134,7 @@
         scene
       );
     }
-    if (!valid(win)) {
+    if (!valid(win) && valid(bounds)) {
       win = r_msg2_main(
         r_msg2_main(cls("UIWindow"), "alloc"),
         "initWithFrame:",
@@ -169,11 +171,8 @@
     r_msg2_main(cell, "setXAcceleration:", wind);
     r_msg2_main(cell, "setSpinRange:", Math.PI * 2.0);
 
-    var widthObj = r_msg2(screen, "valueForKeyPath:", nsstr("bounds.size.width"));
-    var screenWidth =
-      valid(widthObj) && r_responds(widthObj, "doubleValue")
-        ? r_msg2(widthObj, "doubleValue")
-        : 430.0;
+    // Avoid KVC on UIScreen (throws NSUnknownKeyException on iOS 27)
+    var screenWidth = 430.0;
 
     var emitter = r_msg2_main(cls("CAEmitterLayer"), "layer");
     var kPosX = nsstr("emitterPosition.x");
@@ -181,10 +180,12 @@
     var kSizeW = nsstr("emitterSize.width");
     var kSizeH = nsstr("emitterSize.height");
 
-    r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth / 2.0), kPosX);
-    r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(-50.0), kPosY);
-    r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth), kSizeW);
-    r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(0.0), kSizeH);
+    if (r_responds(emitter, "setValue:forKeyPath:")) {
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth / 2.0), kPosX);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(-50.0), kPosY);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(screenWidth), kSizeW);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(0.0), kSizeH);
+    }
     r_msg2_main(emitter, "setEmitterShape:", nsstr("line"));
     r_msg2_main(emitter, "setTimeOffset:", 10.0);
     r_msg2_main(
@@ -193,7 +194,7 @@
       r_msg2_main(cls("NSArray"), "arrayWithObject:", cell)
     );
 
-    r_msg2_main(win, "setFrame:", bounds);
+    if (valid(bounds)) r_msg2_main(win, "setFrame:", bounds);
     r_msg2_main(win, "setWindowLevel:", 100000.0);
     r_msg2_main(win, "setUserInteractionEnabled:", 0);
     r_msg2_main(
