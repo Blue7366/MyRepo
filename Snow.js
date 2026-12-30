@@ -1,6 +1,6 @@
 // @name Snoverlay2
 // @param enabled bool true
-// @param numSnowflakes number 160
+// @param numSnowflakes number 48
 // @param flakeScale number 0.35
 // @param fallSpeed number 20.0
 // @param wind number 5.0
@@ -8,147 +8,199 @@
 // @param customImagePath string
 
 (function (hookTarget) {
-  const STATE_KEY = "__snoverlay2_calayer_fallback";
-  const MAX_POOL_DOTS = 48;
+  const STATE_KEY = "__snoverlay2_state_v4";
+  const LAYER_NAME = "Snoverlay2LayerPool";
+  const MAX_DOTS = 48;
+  const TICK_INTERVAL = 0.05; // 20 fps — light on SpringBoard
 
-  function readParam(name, fallback) {
+  function getParam(name, fallback) {
     try {
-      if (typeof globalThis !== "undefined" && name in globalThis && globalThis[name] !== undefined) {
-        return globalThis[name];
+      if (typeof globalThis !== "undefined" && Object.prototype.hasOwnProperty.call(globalThis, name)) {
+        const val = globalThis[name];
+        if (val !== undefined && val !== null && val !== "") return val;
       }
     } catch (_) {}
-    try {
-      const fn = new Function(`return typeof ${name} !== "undefined" ? ${name} : undefined;`);
-      const val = fn();
-      if (val !== undefined) return val;
-    } catch (_) {}
     return fallback;
+  }
+
+  function toNumber(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function toBool(val, fallback) {
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string") {
+      const s = val.trim().toLowerCase();
+      if (s === "true" || s === "1" || s === "yes") return true;
+      if (s === "false" || s === "0" || s === "no") return false;
+    }
+    if (typeof val === "number") return val !== 0;
+    return fallback;
+  }
+
+  function parseHexToCGColor(hex) {
+    const clean = String(hex || "#FFFFFF").replace("#", "").trim();
+    const full =
+      clean.length === 3
+        ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+        : clean.padEnd(6, "F").slice(0, 6);
+
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+
+    const rf = Number.isFinite(r) ? r / 255 : 1;
+    const gf = Number.isFinite(g) ? g / 255 : 1;
+    const bf = Number.isFinite(b) ? b / 255 : 1;
+
+    try {
+      if (typeof UIColor !== "undefined" && UIColor.colorWithRed_green_blue_alpha) {
+        const c = UIColor.colorWithRed_green_blue_alpha(rf, gf, bf, 0.9);
+        if (c && c.CGColor) return c.CGColor;
+      }
+    } catch (_) {}
+
+    return null;
   }
 
   function teardown() {
     const prev = globalThis[STATE_KEY];
     if (!prev) return;
-    try {
-      if (prev.link && typeof prev.link.invalidate === "function") {
-        prev.link.invalidate();
-      }
-    } catch (_) {}
+
     try {
       if (prev.timer && typeof prev.timer.invalidate === "function") {
         prev.timer.invalidate();
       }
     } catch (_) {}
+
     try {
       if (prev.container && typeof prev.container.removeFromSuperlayer === "function") {
         prev.container.removeFromSuperlayer();
       }
     } catch (_) {}
+
     globalThis[STATE_KEY] = null;
   }
 
-  const isEnabled = Boolean(readParam("enabled", true));
-  if (!isEnabled) {
-    teardown();
-    return;
+  function removeStaleByName(host) {
+    try {
+      if (!host || !host.sublayers) return;
+      const list = Array.from(host.sublayers);
+      for (let i = 0; i < list.length; i++) {
+        const sub = list[i];
+        if (sub && sub.name === LAYER_NAME) {
+          sub.removeFromSuperlayer();
+        }
+      }
+    } catch (_) {}
   }
 
-  function hexToUIColor(hex) {
-    const clean = String(hex || "#FFFFFF").replace("#", "").trim();
-    const full =
-      clean.length === 3
-        ? clean.split("").map((c) => c + c).join("")
-        : clean.padEnd(6, "F").slice(0, 6);
-    const r = parseInt(full.slice(0, 2), 16);
-    const g = parseInt(full.slice(2, 4), 16);
-    const b = parseInt(full.slice(4, 6), 16);
-    const rf = Number.isFinite(r) ? r / 255 : 1;
-    const gf = Number.isFinite(g) ? g / 255 : 1;
-    const bf = Number.isFinite(b) ? b / 255 : 1;
+  function resolveHostLayer(target) {
+    try {
+      if (target) {
+        if (typeof target.addSublayer === "function") return target;
+        if (target.layer && typeof target.layer.addSublayer === "function") return target.layer;
+        if (target.view && target.view.layer && typeof target.view.layer.addSublayer === "function") {
+          return target.view.layer;
+        }
+      }
+    } catch (_) {}
 
-    if (typeof UIColor !== "undefined" && UIColor.colorWithRed_green_blue_alpha) {
-      return UIColor.colorWithRed_green_blue_alpha(rf, gf, bf, 0.9);
-    }
-    return null;
-  }
+    try {
+      const globalTarget = globalThis.__cyanideTarget;
+      if (globalTarget) {
+        if (typeof globalTarget.addSublayer === "function") return globalTarget;
+        if (globalTarget.layer && typeof globalTarget.layer.addSublayer === "function") return globalTarget.layer;
+      }
+    } catch (_) {}
 
-  function findHostLayer(target) {
-    if (!target) return null;
-    if (typeof target.addSublayer === "function") return target;
-    if (target.layer && typeof target.layer.addSublayer === "function") return target.layer;
-    if (target.view && target.view.layer && typeof target.view.layer.addSublayer === "function") {
-      return target.view.layer;
-    }
+    try {
+      const app = typeof UIApplication !== "undefined" ? UIApplication.sharedApplication : null;
+      if (app) {
+        if (app.keyWindow && app.keyWindow.layer) return app.keyWindow.layer;
+        if (app.windows && app.windows.length > 0 && app.windows[0].layer) return app.windows[0].layer;
+      }
+    } catch (_) {}
+
     return null;
   }
 
   function getBounds(host) {
-    if (host && host.bounds && host.bounds.size && host.bounds.size.width > 0) {
-      return host.bounds;
-    }
-    if (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.bounds) {
-      return UIScreen.mainScreen.bounds;
-    }
+    try {
+      if (host && host.bounds && host.bounds.size && host.bounds.size.width > 0) {
+        return host.bounds;
+      }
+    } catch (_) {}
+    try {
+      if (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.bounds) {
+        return UIScreen.mainScreen.bounds;
+      }
+    } catch (_) {}
     return { origin: { x: 0, y: 0 }, size: { width: 390, height: 844 } };
   }
 
-  function start() {
+  function main() {
     teardown();
 
-    const host =
-      findHostLayer(hookTarget) ||
-      findHostLayer(globalThis.__cyanideTarget) ||
-      (typeof UIApplication !== "undefined" &&
-        UIApplication.sharedApplication &&
-        UIApplication.sharedApplication.keyWindow &&
-        UIApplication.sharedApplication.keyWindow.layer) ||
-      null;
-
-    if (!host) {
-      console.log("Snoverlay2 (CALayer): skipped (no host layer)");
+    const isEnabled = toBool(getParam("enabled", true), true);
+    if (!isEnabled) {
+      console.log("Snoverlay2: disabled and cleaned up");
       return;
     }
 
-    const bounds = getBounds(host);
-    const w = bounds.size.width;
-    const h = bounds.size.height;
+    const host = resolveHostLayer(hookTarget);
+    if (!host) {
+      console.log("Snoverlay2: no host layer found");
+      return;
+    }
 
-    const requested = Number(readParam("numSnowflakes", 48));
-    const dotCount = Math.min(MAX_POOL_DOTS, Math.max(8, Number.isFinite(requested) ? requested : 48));
-    const scale = Number(readParam("flakeScale", 0.35));
-    const radius = Math.max(2, Math.min(6, (Number.isFinite(scale) ? scale : 0.35) * 10));
+    removeStaleByName(host);
+
+    const bounds = getBounds(host);
+    const width = bounds.size.width;
+    const height = bounds.size.height;
+
+    const count = Math.min(MAX_DOTS, Math.max(8, Math.round(toNumber(getParam("numSnowflakes", 48), 48))));
+    const scale = Math.max(0.1, toNumber(getParam("flakeScale", 0.35), 0.35));
+    const speed = Math.max(10, toNumber(getParam("fallSpeed", 20.0), 20.0));
+    const wind = toNumber(getParam("wind", 5.0), 5.0);
+    const colorHex = String(getParam("flakeColor", "#FFFFFF"));
+    const cgColor = parseHexToCGColor(colorHex);
+
+    const radius = Math.max(2, Math.min(6, scale * 10));
     const diameter = radius * 2;
-    const fallSpeed = Math.max(12, Number(readParam("fallSpeed", 20.0)) || 20.0);
-    const wind = Number(readParam("wind", 5.0)) || 0;
-    const colorHex = readParam("flakeColor", "#FFFFFF");
-    const uiColor = hexToUIColor(colorHex);
-    const cgColor = uiColor && uiColor.CGColor ? uiColor.CGColor : null;
 
     const container = CALayer.layer();
-    container.name = "Snoverlay2LayerPool";
-    container.frame = { origin: { x: 0, y: 0 }, size: { width: w, height: h } };
+    container.name = LAYER_NAME;
+    container.frame = { origin: { x: 0, y: 0 }, size: { width: width, height: height } };
     container.masksToBounds = true;
+    container.zPosition = 9999;
+
     if (typeof container.allowsGroupOpacity !== "undefined") {
       container.allowsGroupOpacity = false;
     }
 
     const dots = [];
-    for (let i = 0; i < dotCount; i++) {
+    for (let i = 0; i < count; i++) {
       const dot = CALayer.layer();
-      const x = Math.random() * w;
-      const y = Math.random() * h;
-      dot.frame = { origin: { x, y }, size: { width: diameter, height: diameter } };
+      const x = Math.random() * width;
+      const y = Math.random() * height;
+
+      dot.frame = { origin: { x: 0, y: 0 }, size: { width: diameter, height: diameter } };
+      dot.position = { x: x, y: y };
       dot.cornerRadius = radius;
+      dot.opacity = 0.45 + Math.random() * 0.5;
       if (cgColor) {
         dot.backgroundColor = cgColor;
       }
-      dot.opacity = 0.45 + Math.random() * 0.5;
-      container.addSublayer(dot);
 
+      container.addSublayer(dot);
       dots.push({
         layer: dot,
-        x,
-        y,
-        vy: fallSpeed * (0.65 + Math.random() * 0.7),
+        x: x,
+        y: y,
+        vy: speed * (0.65 + Math.random() * 0.7),
         phase: Math.random() * Math.PI * 2,
       });
     }
@@ -156,9 +208,9 @@
     host.addSublayer(container);
 
     let lastTime = Date.now();
-    function step() {
+    function tick() {
       const now = Date.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       for (let i = 0; i < dots.length; i++) {
@@ -167,43 +219,35 @@
         d.y += d.vy * dt;
         d.x += (wind + Math.sin(d.phase) * 8) * dt;
 
-        if (d.y > h + diameter) {
+        if (d.y > height + diameter) {
           d.y = -diameter;
-          d.x = Math.random() * w;
+          d.x = Math.random() * width;
         }
-        if (d.x > w + diameter) d.x = -diameter;
-        if (d.x < -diameter) d.x = w + diameter;
+        if (d.x > width + diameter) d.x = -diameter;
+        if (d.x < -diameter) d.x = width + diameter;
 
         d.layer.position = { x: d.x, y: d.y };
       }
     }
 
-    const state = { container, link: null, timer: null };
+    let timer = null;
+    try {
+      if (typeof NSTimer !== "undefined" && NSTimer.scheduledTimerWithTimeInterval_repeats_block) {
+        timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, tick);
+      }
+    } catch (_) {}
 
-    if (typeof CADisplayLink !== "undefined" && CADisplayLink.displayLinkWithTarget_selector) {
-      try {
-        const runner = { tick: step };
-        const link = CADisplayLink.displayLinkWithTarget_selector(runner, "tick");
-        if (link && typeof NSRunLoop !== "undefined" && NSRunLoop.mainRunLoop) {
-          link.addToRunLoop_forMode(NSRunLoop.mainRunLoop, "kCFRunLoopCommonModes");
-          state.link = link;
-        }
-      } catch (_) {}
-    }
-
-    if (!state.link && typeof NSTimer !== "undefined" && NSTimer.scheduledTimerWithTimeInterval_repeats_block) {
-      try {
-        state.timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block(0.05, true, step);
-      } catch (_) {}
-    }
-
-    globalThis[STATE_KEY] = state;
-    console.log(`Snoverlay2 (CALayer): running with ${dotCount} pooled dots`);
+    globalThis[STATE_KEY] = { container: container, timer: timer };
+    console.log("Snoverlay2: active with " + count + " pooled CALayer dots");
   }
 
-  if (typeof dispatch_async === "function" && typeof dispatch_get_main_queue === "function") {
-    dispatch_async(dispatch_get_main_queue(), start);
-  } else {
-    start();
+  try {
+    if (typeof dispatch_async === "function" && typeof dispatch_get_main_queue === "function") {
+      dispatch_async(dispatch_get_main_queue(), main);
+    } else {
+      main();
+    }
+  } catch (_) {
+    main();
   }
 })(typeof target !== "undefined" ? target : null);
