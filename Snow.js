@@ -8,115 +8,189 @@
 // @param customImagePath string
 
 (function (hookTarget) {
-  const cfg = {
-    enabled: typeof enabled === "undefined" ? true : Boolean(enabled),
-    count: typeof numSnowflakes === "undefined" ? 160 : Number(numSnowflakes),
-    scale: typeof flakeScale === "undefined" ? 0.35 : Number(flakeScale),
-    speed: typeof fallSpeed === "undefined" ? 20.0 : Number(fallSpeed),
-    wind: typeof wind === "undefined" ? 5.0 : Number(wind),
-    colorHex: typeof flakeColor === "undefined" ? "#FFFFFF" : String(flakeColor),
-  };
+  const STATE_KEY = "__snoverlay2_calayer_fallback";
+  const MAX_POOL_DOTS = 48;
 
-  if (!cfg.enabled) return;
+  function teardown() {
+    const prev = globalThis[STATE_KEY];
+    if (!prev) return;
+    try {
+      if (prev.link && typeof prev.link.invalidate === "function") {
+        prev.link.invalidate();
+      }
+    } catch (_) {}
+    try {
+      if (prev.timer && typeof prev.timer.invalidate === "function") {
+        prev.timer.invalidate();
+      }
+    } catch (_) {}
+    try {
+      if (prev.container && typeof prev.container.removeFromSuperlayer === "function") {
+        prev.container.removeFromSuperlayer();
+      }
+    } catch (_) {}
+    globalThis[STATE_KEY] = null;
+  }
 
-  function parseHexRGBA(hex) {
-    const clean = hex.replace("#", "").trim();
+  const enabled = typeof enabled === "undefined" ? true : Boolean(enabled);
+  if (!enabled) {
+    teardown();
+    return;
+  }
+
+  function hexToUIColor(hex) {
+    const clean = String(hex || "#FFFFFF").replace("#", "").trim();
     const full =
       clean.length === 3
         ? clean.split("").map((c) => c + c).join("")
         : clean.padEnd(6, "F").slice(0, 6);
-    return [
-      parseInt(full.slice(0, 2), 16) / 255,
-      parseInt(full.slice(2, 4), 16) / 255,
-      parseInt(full.slice(4, 6), 16) / 255,
-      1,
-    ];
-  }
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    const rf = Number.isFinite(r) ? r / 255 : 1;
+    const gf = Number.isFinite(g) ? g / 255 : 1;
+    const bf = Number.isFinite(b) ? b / 255 : 1;
 
-  function makeDotCGImage(diameter, rgba) {
-    const scale = (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.scale) || 2;
-    const px = Math.max(4, Math.round(diameter * scale));
-    const cs = CGColorSpaceCreateDeviceRGB();
-    if (!cs) return null;
-
-    const ctx = CGBitmapContextCreate(null, px, px, 8, px * 4, cs, 1);
-    if (!ctx) {
-      CGColorSpaceRelease(cs);
-      return null;
+    if (typeof UIColor !== "undefined" && UIColor.colorWithRed_green_blue_alpha) {
+      return UIColor.colorWithRed_green_blue_alpha(rf, gf, bf, 0.9);
     }
-
-    CGContextClearRect(ctx, { origin: { x: 0, y: 0 }, size: { width: px, height: px } });
-    CGContextSetRGBFillColor(ctx, rgba[0], rgba[1], rgba[2], rgba[3]);
-    CGContextFillEllipseInRect(ctx, { origin: { x: 0, y: 0 }, size: { width: px, height: px } });
-
-    const img = CGBitmapContextCreateImage(ctx);
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
-    return img;
-  }
-
-  function resolveHostLayer(target) {
-    if (!target) return null;
-    if (target.layer) return target.layer;
-    if (target.view && target.view.layer) return target.view.layer;
-    if (target.addSublayer) return target;
     return null;
   }
 
-  const hostLayer =
-    resolveHostLayer(hookTarget) ||
-    resolveHostLayer(globalThis.__cyanideTarget) ||
-    (typeof UIApplication !== "undefined" &&
-      UIApplication.sharedApplication &&
-      UIApplication.sharedApplication.keyWindow &&
-      UIApplication.sharedApplication.keyWindow.layer) ||
-    null;
-
-  if (!hostLayer) {
-    console.log("Snoverlay2: no host layer on hook target");
-    return;
+  function findHostLayer(target) {
+    if (!target) return null;
+    if (typeof target.addSublayer === "function") return target;
+    if (target.layer && typeof target.layer.addSublayer === "function") return target.layer;
+    if (target.view && target.view.layer && typeof target.view.layer.addSublayer === "function") {
+      return target.view.layer;
+    }
+    return null;
   }
 
-  const bounds =
-    (hookTarget && hookTarget.bounds) ||
-    (hostLayer.bounds) ||
-    (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.bounds) ||
-    { origin: { x: 0, y: 0 }, size: { width: 390, height: 844 } };
-
-  const w = bounds.size.width;
-  const h = bounds.size.height;
-  const dotImg = makeDotCGImage(12, parseHexRGBA(cfg.colorHex));
-  if (!dotImg) {
-    console.log("Snoverlay2: dot CGImage failed");
-    return;
+  function getBounds(host) {
+    if (host && host.bounds && host.bounds.size && host.bounds.size.width > 0) {
+      return host.bounds;
+    }
+    if (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.bounds) {
+      return UIScreen.mainScreen.bounds;
+    }
+    return { origin: { x: 0, y: 0 }, size: { width: 390, height: 844 } };
   }
 
-  const emitter = CAEmitterLayer.layer();
-  emitter.name = "Snoverlay2Emitter";
-  emitter.frame = { origin: { x: 0, y: 0 }, size: { width: w, height: h } };
-  emitter.emitterPosition = { x: w / 2, y: -12 };
-  emitter.emitterSize = { width: w, height: 1 };
-  emitter.emitterShape = "line";
-  emitter.emitterMode = "surface";
+  function start() {
+    teardown();
 
-  const cell = CAEmitterCell.emitterCell();
-  cell.contents = dotImg;
-  cell.birthRate = cfg.count;
-  cell.lifetime = Math.max(8, h / Math.max(cfg.speed, 1));
-  cell.lifetimeRange = 2.5;
-  cell.velocity = cfg.speed;
-  cell.velocityRange = 14;
-  cell.emissionLongitude = Math.PI;
-  cell.emissionRange = 0.25;
-  cell.xAcceleration = cfg.wind;
-  cell.scale = cfg.scale;
-  cell.scaleRange = 0.15;
+    const host =
+      findHostLayer(hookTarget) ||
+      findHostLayer(globalThis.__cyanideTarget) ||
+      (typeof UIApplication !== "undefined" &&
+        UIApplication.sharedApplication &&
+        UIApplication.sharedApplication.keyWindow &&
+        UIApplication.sharedApplication.keyWindow.layer) ||
+      null;
 
-  emitter.emitterCells = [cell];
-  hostLayer.addSublayer(emitter);
+    if (!host) {
+      console.log("Snoverlay2 (CALayer): skipped (no host layer)");
+      return;
+    }
 
-  if (typeof CGImageRelease === "function") {
-    CGImageRelease(dotImg);
+    const bounds = getBounds(host);
+    const w = bounds.size.width;
+    const h = bounds.size.height;
+
+    const requested = Number(typeof numSnowflakes === "undefined" ? 48 : numSnowflakes);
+    const dotCount = Math.min(MAX_POOL_DOTS, Math.max(8, Number.isFinite(requested) ? requested : 48));
+    const scale = Number(typeof flakeScale === "undefined" ? 0.35 : flakeScale);
+    const radius = Math.max(2, Math.min(6, (Number.isFinite(scale) ? scale : 0.35) * 10));
+    const diameter = radius * 2;
+    const fallSpeed = Math.max(12, Number(typeof fallSpeed === "undefined" ? 20.0 : fallSpeed) || 20.0);
+    const wind = Number(typeof wind === "undefined" ? 5.0 : wind) || 0;
+    const colorHex = typeof flakeColor === "undefined" ? "#FFFFFF" : flakeColor;
+    const uiColor = hexToUIColor(colorHex);
+    const cgColor = uiColor && uiColor.CGColor ? uiColor.CGColor : null;
+
+    const container = CALayer.layer();
+    container.name = "Snoverlay2LayerPool";
+    container.frame = { origin: { x: 0, y: 0 }, size: { width: w, height: h } };
+    container.masksToBounds = true;
+    if (typeof container.allowsGroupOpacity !== "undefined") {
+      container.allowsGroupOpacity = false;
+    }
+
+    const dots = [];
+    for (let i = 0; i < dotCount; i++) {
+      const dot = CALayer.layer();
+      const x = Math.random() * w;
+      const y = Math.random() * h;
+      dot.frame = { origin: { x, y }, size: { width: diameter, height: diameter } };
+      dot.cornerRadius = radius;
+      if (cgColor) {
+        dot.backgroundColor = cgColor;
+      }
+      dot.opacity = 0.45 + Math.random() * 0.5;
+      container.addSublayer(dot);
+
+      dots.push({
+        layer: dot,
+        x,
+        y,
+        vy: fallSpeed * (0.65 + Math.random() * 0.7),
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    host.addSublayer(container);
+
+    let lastTime = Date.now();
+    function step() {
+      const now = Date.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      for (let i = 0; i < dots.length; i++) {
+        const d = dots[i];
+        d.phase += dt * 1.6;
+        d.y += d.vy * dt;
+        d.x += (wind + Math.sin(d.phase) * 8) * dt;
+
+        if (d.y > h + diameter) {
+          d.y = -diameter;
+          d.x = Math.random() * w;
+        }
+        if (d.x > w + diameter) d.x = -diameter;
+        if (d.x < -diameter) d.x = w + diameter;
+
+        d.layer.position = { x: d.x, y: d.y };
+      }
+    }
+
+    const state = { container, link: null, timer: null };
+
+    if (typeof CADisplayLink !== "undefined" && CADisplayLink.displayLinkWithTarget_selector) {
+      // If your Cyanide bridge requires a selector wrapper, fall back to NSTimer below.
+      try {
+        const runner = { tick: step };
+        const link = CADisplayLink.displayLinkWithTarget_selector(runner, "tick");
+        if (link && typeof NSRunLoop !== "undefined" && NSRunLoop.mainRunLoop) {
+          link.addToRunLoop_forMode(NSRunLoop.mainRunLoop, "kCFRunLoopCommonModes");
+          state.link = link;
+        }
+      } catch (_) {}
+    }
+
+    if (!state.link && typeof NSTimer !== "undefined" && NSTimer.scheduledTimerWithTimeInterval_repeats_block) {
+      try {
+        state.timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block(0.05, true, step);
+      } catch (_) {}
+    }
+
+    globalThis[STATE_KEY] = state;
+    console.log(`Snoverlay2 (CALayer): running with ${dotCount} pooled dots`);
   }
-  console.log("Snoverlay2 attached to target layer");
+
+  if (typeof dispatch_async === "function" && typeof dispatch_get_main_queue === "function") {
+    dispatch_async(dispatch_get_main_queue(), start);
+  } else {
+    start();
+  }
 })(typeof target !== "undefined" ? target : null);
