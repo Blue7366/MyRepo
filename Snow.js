@@ -4,33 +4,45 @@
 // @param: slider | fallSpeed | Fall Gravity | 20.0 | 5.0-60.0
 // @param: slider | wind | Wind Drift | 5.0 | -30.0-30.0
 // @param: color | flakeColor | Snow Color | #FFFFFF
-// @param: text | customImagePath | Custom PNG Path (Optional) | 
+// @param: text | customImagePath | Custom PNG Path (Optional) |
 
 (() => {
-  if (!r_pref_bool("enabled")) {
-    log("[Snoverlay2] Disabled in preferences.");
-    return;
+  var TAG = "[Snoverlay2]";
+  var ZERO = "0x0";
+
+  function isValidPtr(ptr) {
+    return ptr !== undefined && ptr !== null && ptr !== 0 && ptr !== ZERO;
   }
 
   function nsstr(str) {
-    return r_msg2(r_class("NSString"), "stringWithUTF8String:", str);
+    return r_msg2(r_class("NSString"), "stringWithUTF8String:", String(str));
   }
 
   function nsnumDouble(val) {
-    return r_msg2(r_class("NSNumber"), "numberWithDouble:", val);
+    return r_msg2(r_class("NSNumber"), "numberWithDouble:", Number(val));
   }
 
-  function nsnumBool(val) {
-    return r_msg2(r_class("NSNumber"), "numberWithBool:", val ? 1 : 0);
+  function releasePtr(ptr) {
+    if (isValidPtr(ptr) && r_responds(ptr, "release")) {
+      try {
+        r_msg2(ptr, "release");
+      } catch (e) {}
+    }
+  }
+
+  if (!r_pref_bool("enabled")) {
+    log(TAG + " Disabled in preferences.");
+    return;
   }
 
   function parseHexColor(hex) {
-    if (!hex || typeof hex !== "string") hex = "#FFFFFF";
-    hex = hex.replace("#", "").trim();
-    if (hex.length !== 6) hex = "FFFFFF";
-    var r = parseInt(hex.substring(0, 2), 16) / 255.0;
-    var g = parseInt(hex.substring(2, 4), 16) / 255.0;
-    var b = parseInt(hex.substring(4, 6), 16) / 255.0;
+    var clean = (typeof hex === "string" ? hex : "#FFFFFF")
+      .replace("#", "")
+      .trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) clean = "FFFFFF";
+    var r = parseInt(clean.substring(0, 2), 16) / 255.0;
+    var g = parseInt(clean.substring(2, 4), 16) / 255.0;
+    var b = parseInt(clean.substring(4, 6), 16) / 255.0;
     return r_msg2(
       r_class("UIColor"),
       "colorWithRed:green:blue:alpha:",
@@ -41,31 +53,45 @@
     );
   }
 
-  // Generate a circular snowflake UIImage in-memory using CoreImage / UIImage
   function createSnowflakeCGImage(uiColor) {
     var customPath = r_pref_str("customImagePath");
-    if (customPath && customPath.length > 0) {
+    if (customPath && customPath.trim().length > 0) {
       var diskImg = r_msg2(
         r_class("UIImage"),
         "imageWithContentsOfFile:",
-        nsstr(customPath)
+        nsstr(customPath.trim())
       );
-      if (diskImg && diskImg !== "0x0") {
-        return r_msg2(diskImg, "CGImage");
+      if (isValidPtr(diskImg)) {
+        var diskCG = r_msg2(diskImg, "CGImage");
+        if (isValidPtr(diskCG)) return diskCG;
       }
+      log(TAG + " Custom PNG failed to load, falling back to CIFilter.");
     }
 
-    // Build a soft white circle using CIFilter (CIRadialGradient) -> CIContext -> CGImage
-    // Avoids needing C-function calls like UIGraphicsBeginImageContext
     var filter = r_msg2(
       r_class("CIFilter"),
       "filterWithName:",
       nsstr("CIRadialGradient")
     );
+    if (!isValidPtr(filter)) {
+      log(TAG + " CIFilter CIRadialGradient unavailable.");
+      return 0;
+    }
+
     r_msg2(filter, "setDefaults");
 
     var vecCenter = r_msg2(r_class("CIVector"), "vectorWithX:Y:", 16.0, 16.0);
-    var c0 = r_msg2(r_class("CIColor"), "colorWithCGColor:", r_msg2(uiColor, "CGColor"));
+    var cgColor = isValidPtr(uiColor) ? r_msg2(uiColor, "CGColor") : 0;
+    var c0 = isValidPtr(cgColor)
+      ? r_msg2(r_class("CIColor"), "colorWithCGColor:", cgColor)
+      : r_msg2(
+          r_class("CIColor"),
+          "colorWithRed:green:blue:alpha:",
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        );
     var c1 = r_msg2(
       r_class("CIColor"),
       "colorWithRed:green:blue:alpha:",
@@ -82,6 +108,11 @@
     r_msg2(filter, "setValue:forKey:", c1, nsstr("inputColor1"));
 
     var outputCI = r_msg2(filter, "outputImage");
+    if (!isValidPtr(outputCI)) {
+      log(TAG + " CIRadialGradient produced no outputImage.");
+      return 0;
+    }
+
     var cropRect = r_msg2(
       r_class("CIVector"),
       "vectorWithX:Y:Z:W:",
@@ -95,40 +126,85 @@
       "filterWithName:",
       nsstr("CICrop")
     );
+    if (!isValidPtr(cropFilter)) return 0;
+
     r_msg2(cropFilter, "setValue:forKey:", outputCI, nsstr("inputImage"));
     r_msg2(cropFilter, "setValue:forKey:", cropRect, nsstr("inputRectangle"));
     var croppedCI = r_msg2(cropFilter, "outputImage");
+    if (!isValidPtr(croppedCI)) return 0;
 
     var ciCtx = r_msg2(r_class("CIContext"), "contextWithOptions:", 0);
+    if (!isValidPtr(ciCtx)) return 0;
+
     var extent = r_msg2(croppedCI, "extent");
-    return r_msg2(ciCtx, "createCGImage:fromRect:", croppedCI, extent);
+    var cgImage = r_msg2(ciCtx, "createCGImage:fromRect:", croppedCI, extent);
+    return isValidPtr(cgImage) ? cgImage : 0;
   }
 
-  r_msg2_main(r_class("NSObject"), "class"); // Ensure main thread bridge is warm
+  function pickActiveScene(app) {
+    if (!isValidPtr(app) || !r_responds(app, "connectedScenes")) return 0;
+    var scenes = r_msg2(app, "connectedScenes");
+    if (!isValidPtr(scenes)) return 0;
 
-  // Find active UIWindowScene (iOS 13+) or fallback to UIScreen bounds
+    var sceneArr = r_msg2(scenes, "allObjects");
+    if (!isValidPtr(sceneArr)) return 0;
+
+    var count = r_msg2(sceneArr, "count") || 0;
+    var fallbackScene = 0;
+
+    for (var i = 0; i < count; i++) {
+      var scene = r_msg2(sceneArr, "objectAtIndex:", i);
+      if (!isValidPtr(scene)) continue;
+      if (!isValidPtr(fallbackScene)) fallbackScene = scene;
+
+      if (r_responds(scene, "activationState")) {
+        var state = r_msg2(scene, "activationState");
+        // UISceneActivationStateForegroundActive == 0
+        if (state === 0 || state === "0") return scene;
+      }
+    }
+    return fallbackScene;
+  }
+
+  function getScreenMetric(screen, keyPath, fallback) {
+    if (!isValidPtr(screen) || !r_responds(screen, "valueForKeyPath:")) {
+      return fallback;
+    }
+    var valObj = r_msg2(screen, "valueForKeyPath:", nsstr(keyPath));
+    if (!isValidPtr(valObj) || !r_responds(valObj, "doubleValue")) {
+      return fallback;
+    }
+    var num = r_msg2(valObj, "doubleValue");
+    return typeof num === "number" && isFinite(num) && num > 0 ? num : fallback;
+  }
+
+  r_msg2_main(r_class("NSObject"), "class");
+
   var app = r_msg2(r_class("UIApplication"), "sharedApplication");
   var screen = r_msg2(r_class("UIScreen"), "mainScreen");
   var bounds = r_msg2(screen, "bounds");
 
   var win = 0;
-  if (r_responds(app, "connectedScenes")) {
-    var scenes = r_msg2(app, "connectedScenes");
-    var sceneArr = r_msg2(scenes, "allObjects");
-    var count = r_msg2(sceneArr, "count");
-    for (var i = 0; i < count; i++) {
-      var scene = r_msg2(sceneArr, "objectAtIndex:", i);
-      if (r_responds(scene, "activationState")) {
-        var allocWin = r_msg2(r_class("UIWindow"), "alloc");
-        win = r_msg2_main(allocWin, "initWithWindowScene:", scene);
-        if (win && win !== "0x0") break;
-      }
-    }
+  var activeScene = pickActiveScene(app);
+  if (isValidPtr(activeScene)) {
+    var allocWin = r_msg2(r_class("UIWindow"), "alloc");
+    win = r_msg2_main(allocWin, "initWithWindowScene:", activeScene);
   }
 
-  if (!win || win === "0x0") {
+  if (!isValidPtr(win)) {
     var allocFallback = r_msg2(r_class("UIWindow"), "alloc");
     win = r_msg2_main(allocFallback, "initWithFrame:", bounds);
+  }
+
+  if (!isValidPtr(win)) {
+    log(TAG + " Failed to allocate overlay UIWindow.");
+    return;
+  }
+
+  // Avoid stacking duplicate overlays across SpringBoard reloads
+  var tagKey = nsstr("Snoverlay2WindowTag");
+  if (r_responds(win, "setTag:")) {
+    r_msg2_main(win, "setTag:", 20261230);
   }
 
   r_msg2_main(win, "setFrame:", bounds);
@@ -140,13 +216,18 @@
     r_msg2(r_class("UIColor"), "clearColor")
   );
 
-  // Configure CAEmitterCell (matches XMASFallingSnowView.m)
-  var flakesCount = Math.floor(r_pref_num("numSnowflakes") || 160);
+  var flakesCount = Math.max(1, Math.floor(r_pref_num("numSnowflakes") || 160));
   var scale = r_pref_num("flakeScale") || 0.35;
   var gravity = r_pref_num("fallSpeed") || 20.0;
   var wind = r_pref_num("wind") || 5.0;
   var uiColor = parseHexColor(r_pref_str("flakeColor"));
   var cgFlake = createSnowflakeCGImage(uiColor);
+
+  if (!isValidPtr(cgFlake)) {
+    log(TAG + " Aborting: no valid CGImage for snowflake contents.");
+    releasePtr(win);
+    return;
+  }
 
   var cell = r_msg2(r_class("CAEmitterCell"), "emitterCell");
   r_msg2(cell, "setContents:", cgFlake);
@@ -162,9 +243,8 @@
   r_msg2(cell, "setXAcceleration:", wind);
   r_msg2(cell, "setSpinRange:", Math.PI * 2.0);
 
-  // Configure CAEmitterLayer
   var emitter = r_msg2(r_class("CAEmitterLayer"), "layer");
-  var screenWidth = r_msg2(r_msg2(screen, "valueForKeyPath:", nsstr("bounds.size.width")), "doubleValue") || 430.0;
+  var screenWidth = getScreenMetric(screen, "bounds.size.width", 430.0);
 
   r_msg2(
     emitter,
@@ -191,7 +271,6 @@
     nsstr("emitterSize.height")
   );
 
-  // kCAEmitterLayerLine == @"line"
   r_msg2(emitter, "setEmitterShape:", nsstr("line"));
   r_msg2(emitter, "setTimeOffset:", 10.0);
 
@@ -202,5 +281,6 @@
   r_msg2_main(rootLayer, "addSublayer:", emitter);
   r_msg2_main(win, "setHidden:", 0);
 
-  log("[Snoverlay2] Snow emitter active (" + flakesCount + " flakes).");
+  void tagKey;
+  log(TAG + " Snow emitter active (" + flakesCount + " flakes, width=" + screenWidth + ").");
 })();
