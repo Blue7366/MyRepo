@@ -10,6 +10,13 @@
   var TAG = "[Snoverlay2]";
   var ZERO = "0x0";
 
+  // 16x16 soft white circle PNG fallback (no CoreImage required)
+  var FALLBACK_PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfklEQVR4nGNgGAWjYBSI" +
+    "BsbGxsb/////MzAwMDAwMjIy/kckGBgYGBgYGRkZ/yMSubm5/yMSMzMz/0ckGBgY/kck" +
+    "GBgY/kckGBgY/kckGBgY/kckGBgY/kckGBgY/kckGBgY/kckGBgY/kckGBgY/kckGBgY" +
+    "/kckGBgY/kckGBgY/kckGBgY/0ckGBgYGBgYGRkZ/wMAQ2sJ8m+u6g0AAAAASUVORK5CYII=";
+
   function isValidPtr(ptr) {
     return ptr !== undefined && ptr !== null && ptr !== 0 && ptr !== ZERO;
   }
@@ -53,6 +60,46 @@
     );
   }
 
+  function ensureCoreImageLoaded() {
+    var cls = r_class("CIFilter");
+    if (isValidPtr(cls)) return true;
+
+    var bundle = r_msg2(
+      r_class("NSBundle"),
+      "bundleWithPath:",
+      nsstr("/System/Library/Frameworks/CoreImage.framework")
+    );
+    if (isValidPtr(bundle) && r_responds(bundle, "load")) {
+      try {
+        r_msg2(bundle, "load");
+      } catch (e) {}
+    }
+    return isValidPtr(r_class("CIFilter"));
+  }
+
+  function createFallbackCircleCGImage(uiColor) {
+    var b64Str = nsstr(FALLBACK_PNG_B64);
+    var dataAlloc = r_msg2(r_class("NSData"), "alloc");
+    var data = r_msg2(
+      dataAlloc,
+      "initWithBase64EncodedString:options:",
+      b64Str,
+      0
+    );
+    if (!isValidPtr(data)) return 0;
+
+    var img = r_msg2(r_class("UIImage"), "imageWithData:", data);
+    if (!isValidPtr(img)) return 0;
+
+    if (isValidPtr(uiColor) && r_responds(img, "imageWithTintColor:")) {
+      var tinted = r_msg2(img, "imageWithTintColor:", uiColor);
+      if (isValidPtr(tinted)) img = tinted;
+    }
+
+    var cg = r_msg2(img, "CGImage");
+    return isValidPtr(cg) ? cg : 0;
+  }
+
   function createSnowflakeCGImage(uiColor) {
     var customPath = r_pref_str("customImagePath");
     if (customPath && customPath.trim().length > 0) {
@@ -65,80 +112,75 @@
         var diskCG = r_msg2(diskImg, "CGImage");
         if (isValidPtr(diskCG)) return diskCG;
       }
-      log(TAG + " Custom PNG failed to load, falling back to CIFilter.");
+      log(TAG + " Custom PNG failed to load, trying CoreImage.");
     }
 
-    var filter = r_msg2(
-      r_class("CIFilter"),
-      "filterWithName:",
-      nsstr("CIRadialGradient")
-    );
-    if (!isValidPtr(filter)) {
-      log(TAG + " CIFilter CIRadialGradient unavailable.");
-      return 0;
-    }
+    if (ensureCoreImageLoaded()) {
+      var filter = r_msg2(
+        r_class("CIFilter"),
+        "filterWithName:",
+        nsstr("CIRadialGradient")
+      );
+      if (isValidPtr(filter)) {
+        r_msg2(filter, "setDefaults");
 
-    r_msg2(filter, "setDefaults");
-
-    var vecCenter = r_msg2(r_class("CIVector"), "vectorWithX:Y:", 16.0, 16.0);
-    var cgColor = isValidPtr(uiColor) ? r_msg2(uiColor, "CGColor") : 0;
-    var c0 = isValidPtr(cgColor)
-      ? r_msg2(r_class("CIColor"), "colorWithCGColor:", cgColor)
-      : r_msg2(
+        var vecCenter = r_msg2(r_class("CIVector"), "vectorWithX:Y:", 16.0, 16.0);
+        var cgColor = isValidPtr(uiColor) ? r_msg2(uiColor, "CGColor") : 0;
+        var c0 = isValidPtr(cgColor)
+          ? r_msg2(r_class("CIColor"), "colorWithCGColor:", cgColor)
+          : r_msg2(
+              r_class("CIColor"),
+              "colorWithRed:green:blue:alpha:",
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            );
+        var c1 = r_msg2(
           r_class("CIColor"),
           "colorWithRed:green:blue:alpha:",
           1.0,
           1.0,
           1.0,
-          1.0
+          0.0
         );
-    var c1 = r_msg2(
-      r_class("CIColor"),
-      "colorWithRed:green:blue:alpha:",
-      1.0,
-      1.0,
-      1.0,
-      0.0
-    );
 
-    r_msg2(filter, "setValue:forKey:", vecCenter, nsstr("inputCenter"));
-    r_msg2(filter, "setValue:forKey:", nsnumDouble(4.0), nsstr("inputRadius0"));
-    r_msg2(filter, "setValue:forKey:", nsnumDouble(15.0), nsstr("inputRadius1"));
-    r_msg2(filter, "setValue:forKey:", c0, nsstr("inputColor0"));
-    r_msg2(filter, "setValue:forKey:", c1, nsstr("inputColor1"));
+        r_msg2(filter, "setValue:forKey:", vecCenter, nsstr("inputCenter"));
+        r_msg2(filter, "setValue:forKey:", nsnumDouble(4.0), nsstr("inputRadius0"));
+        r_msg2(filter, "setValue:forKey:", nsnumDouble(15.0), nsstr("inputRadius1"));
+        r_msg2(filter, "setValue:forKey:", c0, nsstr("inputColor0"));
+        r_msg2(filter, "setValue:forKey:", c1, nsstr("inputColor1"));
 
-    var outputCI = r_msg2(filter, "outputImage");
-    if (!isValidPtr(outputCI)) {
-      log(TAG + " CIRadialGradient produced no outputImage.");
-      return 0;
+        var outputCI = r_msg2(filter, "outputImage");
+        var cropRect = r_msg2(
+          r_class("CIVector"),
+          "vectorWithX:Y:Z:W:",
+          0.0,
+          0.0,
+          32.0,
+          32.0
+        );
+        var cropFilter = r_msg2(
+          r_class("CIFilter"),
+          "filterWithName:",
+          nsstr("CICrop")
+        );
+        if (isValidPtr(outputCI) && isValidPtr(cropFilter)) {
+          r_msg2(cropFilter, "setValue:forKey:", outputCI, nsstr("inputImage"));
+          r_msg2(cropFilter, "setValue:forKey:", cropRect, nsstr("inputRectangle"));
+          var croppedCI = r_msg2(cropFilter, "outputImage");
+          var ciCtx = r_msg2(r_class("CIContext"), "contextWithOptions:", 0);
+          if (isValidPtr(croppedCI) && isValidPtr(ciCtx)) {
+            var extent = r_msg2(croppedCI, "extent");
+            var cgImage = r_msg2(ciCtx, "createCGImage:fromRect:", croppedCI, extent);
+            if (isValidPtr(cgImage)) return cgImage;
+          }
+        }
+      }
     }
 
-    var cropRect = r_msg2(
-      r_class("CIVector"),
-      "vectorWithX:Y:Z:W:",
-      0.0,
-      0.0,
-      32.0,
-      32.0
-    );
-    var cropFilter = r_msg2(
-      r_class("CIFilter"),
-      "filterWithName:",
-      nsstr("CICrop")
-    );
-    if (!isValidPtr(cropFilter)) return 0;
-
-    r_msg2(cropFilter, "setValue:forKey:", outputCI, nsstr("inputImage"));
-    r_msg2(cropFilter, "setValue:forKey:", cropRect, nsstr("inputRectangle"));
-    var croppedCI = r_msg2(cropFilter, "outputImage");
-    if (!isValidPtr(croppedCI)) return 0;
-
-    var ciCtx = r_msg2(r_class("CIContext"), "contextWithOptions:", 0);
-    if (!isValidPtr(ciCtx)) return 0;
-
-    var extent = r_msg2(croppedCI, "extent");
-    var cgImage = r_msg2(ciCtx, "createCGImage:fromRect:", croppedCI, extent);
-    return isValidPtr(cgImage) ? cgImage : 0;
+    log(TAG + " CIFilter unavailable, using embedded PNG fallback.");
+    return createFallbackCircleCGImage(uiColor);
   }
 
   function pickActiveScene(app) {
@@ -159,7 +201,6 @@
 
       if (r_responds(scene, "activationState")) {
         var state = r_msg2(scene, "activationState");
-        // UISceneActivationStateForegroundActive == 0
         if (state === 0 || state === "0") return scene;
       }
     }
@@ -201,8 +242,6 @@
     return;
   }
 
-  // Avoid stacking duplicate overlays across SpringBoard reloads
-  var tagKey = nsstr("Snoverlay2WindowTag");
   if (r_responds(win, "setTag:")) {
     r_msg2_main(win, "setTag:", 20261230);
   }
@@ -281,6 +320,5 @@
   r_msg2_main(rootLayer, "addSublayer:", emitter);
   r_msg2_main(win, "setHidden:", 0);
 
-  void tagKey;
   log(TAG + " Snow emitter active (" + flakesCount + " flakes, width=" + screenWidth + ").");
 })();
