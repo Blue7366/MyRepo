@@ -11,6 +11,20 @@
   const STATE_KEY = "__snoverlay2_calayer_fallback";
   const MAX_POOL_DOTS = 48;
 
+  function readParam(name, fallback) {
+    try {
+      if (typeof globalThis !== "undefined" && name in globalThis && globalThis[name] !== undefined) {
+        return globalThis[name];
+      }
+    } catch (_) {}
+    try {
+      const fn = new Function(`return typeof ${name} !== "undefined" ? ${name} : undefined;`);
+      const val = fn();
+      if (val !== undefined) return val;
+    } catch (_) {}
+    return fallback;
+  }
+
   function teardown() {
     const prev = globalThis[STATE_KEY];
     if (!prev) return;
@@ -32,8 +46,8 @@
     globalThis[STATE_KEY] = null;
   }
 
-  const enabled = typeof enabled === "undefined" ? true : Boolean(enabled);
-  if (!enabled) {
+  const isEnabled = Boolean(readParam("enabled", true));
+  if (!isEnabled) {
     teardown();
     return;
   }
@@ -98,14 +112,14 @@
     const w = bounds.size.width;
     const h = bounds.size.height;
 
-    const requested = Number(typeof numSnowflakes === "undefined" ? 48 : numSnowflakes);
+    const requested = Number(readParam("numSnowflakes", 48));
     const dotCount = Math.min(MAX_POOL_DOTS, Math.max(8, Number.isFinite(requested) ? requested : 48));
-    const scale = Number(typeof flakeScale === "undefined" ? 0.35 : flakeScale);
+    const scale = Number(readParam("flakeScale", 0.35));
     const radius = Math.max(2, Math.min(6, (Number.isFinite(scale) ? scale : 0.35) * 10));
     const diameter = radius * 2;
-    const fallSpeed = Math.max(12, Number(typeof fallSpeed === "undefined" ? 20.0 : fallSpeed) || 20.0);
-    const wind = Number(typeof wind === "undefined" ? 5.0 : wind) || 0;
-    const colorHex = typeof flakeColor === "undefined" ? "#FFFFFF" : flakeColor;
+    const fallSpeed = Math.max(12, Number(readParam("fallSpeed", 20.0)) || 20.0);
+    const wind = Number(readParam("wind", 5.0)) || 0;
+    const colorHex = readParam("flakeColor", "#FFFFFF");
     const uiColor = hexToUIColor(colorHex);
     const cgColor = uiColor && uiColor.CGColor ? uiColor.CGColor : null;
 
@@ -167,7 +181,6 @@
     const state = { container, link: null, timer: null };
 
     if (typeof CADisplayLink !== "undefined" && CADisplayLink.displayLinkWithTarget_selector) {
-      // If your Cyanide bridge requires a selector wrapper, fall back to NSTimer below.
       try {
         const runner = { tick: step };
         const link = CADisplayLink.displayLinkWithTarget_selector(runner, "tick");
