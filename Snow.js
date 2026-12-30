@@ -9,6 +9,7 @@
 (() => {
   var TAG = "[Snoverlay2]";
   var ZERO = "0x0";
+  var OVERLAY_TAG = 20261230;
 
   // 16x16 white dot PNG (base64)
   var WHITE_DOT_PNG_B64 =
@@ -115,8 +116,56 @@
     return valid(cg) ? cg : 0;
   }
 
-  function pickTargetWindow(app) {
-    if (!valid(app)) return 0;
+  function findExistingOverlayWindow(app) {
+    if (!valid(app) || !r_responds(app, "windows")) return 0;
+    try {
+      var wins = r_msg2_main(app, "windows");
+      if (!valid(wins) || !r_responds(wins, "count")) return 0;
+      var cnt = r_msg2(wins, "count") || 0;
+      for (var i = 0; i < cnt; i++) {
+        var w = r_msg2_main(wins, "objectAtIndex:", i);
+        if (!valid(w) || !r_responds(w, "tag")) continue;
+        if (r_msg2_main(w, "tag") === OVERLAY_TAG) return w;
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  function pickForegroundScene(app) {
+    if (!valid(app) || !r_responds(app, "connectedScenes")) return 0;
+    try {
+      var scenes = r_msg2(app, "connectedScenes");
+      if (!valid(scenes)) return 0;
+      var all = r_msg2(scenes, "allObjects");
+      if (!valid(all)) return 0;
+      var count = r_msg2(all, "count") || 0;
+      var fallback = 0;
+      for (var i = 0; i < count; i++) {
+        var sc = r_msg2(all, "objectAtIndex:", i);
+        if (!valid(sc)) continue;
+        if (!valid(fallback)) fallback = sc;
+        if (r_responds(sc, "activationState")) {
+          var state = r_msg2(sc, "activationState");
+          if (state === 0 || state === "0") return sc;
+        }
+      }
+      return fallback;
+    } catch (e) {}
+    return 0;
+  }
+
+  function resolveOverlayWindow(app) {
+    var existing = findExistingOverlayWindow(app);
+    if (valid(existing)) return existing;
+
+    var scene = pickForegroundScene(app);
+    if (valid(scene)) {
+      try {
+        var allocSceneWin = r_msg2_main(cls("UIWindow"), "alloc");
+        var sceneWin = r_msg2_main(allocSceneWin, "initWithWindowScene:", scene);
+        if (valid(sceneWin)) return sceneWin;
+      } catch (e) {}
+    }
 
     if (r_responds(app, "keyWindow")) {
       var kw = r_msg2_main(app, "keyWindow");
@@ -127,52 +176,28 @@
       var wins = r_msg2_main(app, "windows");
       if (valid(wins) && r_responds(wins, "count")) {
         var cnt = r_msg2(wins, "count") || 0;
-        if (cnt > 0) {
-          var lastWin = r_msg2_main(wins, "objectAtIndex:", cnt - 1);
-          if (valid(lastWin)) return lastWin;
-        }
+        if (cnt > 0) return r_msg2_main(wins, "objectAtIndex:", cnt - 1);
       }
-    }
-
-    if (r_responds(app, "connectedScenes")) {
-      var scenes = r_msg2(app, "connectedScenes");
-      if (valid(scenes)) {
-        var all = r_msg2(scenes, "allObjects");
-        if (valid(all)) {
-          var count = r_msg2(all, "count") || 0;
-          var fallbackScene = 0;
-          for (var i = 0; i < count; i++) {
-            var sc = r_msg2(all, "objectAtIndex:", i);
-            if (!valid(sc)) continue;
-            if (!valid(fallbackScene)) fallbackScene = sc;
-            if (r_responds(sc, "activationState")) {
-              var state = r_msg2(sc, "activationState");
-              if (state === 0 || state === "0") {
-                fallbackScene = sc;
-                break;
-              }
-            }
-          }
-          if (valid(fallbackScene)) {
-            var allocWin = r_msg2_main(cls("UIWindow"), "alloc");
-            var sceneWin = r_msg2_main(allocWin, "initWithWindowScene:", fallbackScene);
-            if (valid(sceneWin)) return sceneWin;
-          }
-        }
-      }
-    }
-
-    var screen = r_msg2(cls("UIScreen"), "mainScreen");
-    var bounds = valid(screen) && r_responds(screen, "bounds")
-      ? r_msg2(screen, "bounds")
-      : 0;
-    if (valid(bounds)) {
-      var allocFallback = r_msg2_main(cls("UIWindow"), "alloc");
-      var frameWin = r_msg2_main(allocFallback, "initWithFrame:", bounds);
-      if (valid(frameWin)) return frameWin;
     }
 
     return 0;
+  }
+
+  function removePreviousEmitters(rootLayer) {
+    if (!valid(rootLayer) || !r_responds(rootLayer, "sublayers")) return;
+    try {
+      var subs = r_msg2_main(rootLayer, "sublayers");
+      if (!valid(subs) || !r_responds(subs, "count")) return;
+      var cnt = r_msg2(subs, "count") || 0;
+      var emitterCls = cls("CAEmitterLayer");
+      for (var i = cnt - 1; i >= 0; i--) {
+        var sub = r_msg2_main(subs, "objectAtIndex:", i);
+        if (!valid(sub) || !r_responds(sub, "isKindOfClass:")) continue;
+        if (r_msg2_main(sub, "isKindOfClass:", emitterCls) && r_responds(sub, "removeFromSuperlayer")) {
+          r_msg2_main(sub, "removeFromSuperlayer");
+        }
+      }
+    } catch (e) {}
   }
 
   try {
@@ -184,9 +209,9 @@
       return;
     }
 
-    var win = pickTargetWindow(app);
+    var win = resolveOverlayWindow(app);
     if (!valid(win)) {
-      log(TAG + " Failed to resolve or allocate a UIWindow.");
+      log(TAG + " No overlay UIWindow available.");
       return;
     }
 
@@ -196,6 +221,8 @@
       return;
     }
 
+    removePreviousEmitters(rootLayer);
+
     var uiColor = parseColor(r_pref_str("flakeColor"));
     var cgFlake = buildWhiteDotCGImage(uiColor);
     if (!valid(cgFlake)) {
@@ -204,16 +231,19 @@
     }
 
     var flakesCount = Math.max(1, Math.floor(r_pref_num("numSnowflakes") || 160));
-    var scale = r_pref_num("flakeScale") || 0.35;
+    var scale = Math.max(0.5, r_pref_num("flakeScale") || 0.35);
     var gravity = r_pref_num("fallSpeed") || 20.0;
     var wind = r_pref_num("wind") || 5.0;
 
     var cell = r_msg2_main(cls("CAEmitterCell"), "emitterCell");
     r_msg2_main(cell, "setContents:", cgFlake);
+    if (r_responds(cell, "setContentsScale:")) {
+      r_msg2_main(cell, "setContentsScale:", 1.0);
+    }
     r_msg2_main(cell, "setScale:", scale);
     r_msg2_main(cell, "setScaleRange:", scale * 0.7);
-    r_msg2_main(cell, "setLifetime:", 15.0);
-    r_msg2_main(cell, "setBirthRate:", Math.max(1, flakesCount >> 3));
+    r_msg2_main(cell, "setLifetime:", 12.0);
+    r_msg2_main(cell, "setBirthRate:", Math.max(25, flakesCount >> 2));
     r_msg2_main(cell, "setEmissionRange:", Math.PI);
     r_msg2_main(cell, "setVelocity:", -20.0);
     r_msg2_main(cell, "setVelocityRange:", 100.0);
@@ -222,20 +252,18 @@
     r_msg2_main(cell, "setXAcceleration:", wind);
     r_msg2_main(cell, "setSpinRange:", Math.PI * 2.0);
 
-    // No KVC on UIScreen (avoids NSUnknownKeyException / SIGABRT on iOS 27)
+    // Avoid UIScreen KVC (crashed SpringBoard in SpringBoard-2026-12-30-134320.ips)
     var emitterWidth = 430.0;
 
     var emitter = r_msg2_main(cls("CAEmitterLayer"), "layer");
-    var kPosX = nsstr("emitterPosition.x");
-    var kPosY = nsstr("emitterPosition.y");
-    var kSizeW = nsstr("emitterSize.width");
-    var kSizeH = nsstr("emitterSize.height");
-
+    if (r_responds(emitter, "setMasksToBounds:")) {
+      r_msg2_main(emitter, "setMasksToBounds:", 0);
+    }
     if (r_responds(emitter, "setValue:forKeyPath:")) {
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth / 2.0), kPosX);
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(-50.0), kPosY);
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth), kSizeW);
-      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(0.0), kSizeH);
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth / 2.0), nsstr("emitterPosition.x"));
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(-50.0), nsstr("emitterPosition.y"));
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(emitterWidth), nsstr("emitterSize.width"));
+      r_msg2_main(emitter, "setValue:forKeyPath:", nsnum(0.0), nsstr("emitterSize.height"));
     }
     r_msg2_main(emitter, "setEmitterShape:", nsstr("line"));
     r_msg2_main(emitter, "setTimeOffset:", 10.0);
@@ -249,6 +277,12 @@
       r_msg2_main(emitter, "setZPosition:", 9999.0);
     }
 
+    if (r_responds(win, "setTag:")) {
+      r_msg2_main(win, "setTag:", OVERLAY_TAG);
+    }
+    if (r_responds(win, "setWindowLevel:")) {
+      r_msg2_main(win, "setWindowLevel:", 2000.0);
+    }
     if (r_responds(win, "setUserInteractionEnabled:")) {
       r_msg2_main(win, "setUserInteractionEnabled:", 0);
     }
@@ -257,7 +291,16 @@
     }
 
     r_msg2_main(rootLayer, "addSublayer:", emitter);
-    log(TAG + " Active (" + flakesCount + " white dots on window " + win + ").");
+
+    var subCount = 0;
+    if (r_responds(rootLayer, "sublayers")) {
+      var subs = r_msg2_main(rootLayer, "sublayers");
+      if (valid(subs) && r_responds(subs, "count")) {
+        subCount = r_msg2(subs, "count");
+      }
+    }
+
+    log(TAG + " Active (" + flakesCount + " white dots, win=" + win + ", sublayers=" + subCount + ").");
   } finally {
     cleanupStrings();
   }
