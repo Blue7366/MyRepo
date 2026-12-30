@@ -6,7 +6,7 @@
       "id": "com.blue7366.snoverlay2",
       "name": "Snoverlay 2",
       "description": "Falling snow overlay across SpringBoard with customizable flake count, size, wind, and color.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "symbol": "snowflake",
       "author": "ryannair05 (Cyanide port by Blue7366)",
       "scriptURL": "https://raw.githubusercontent.com/Blue7366/MyRepo/refs/heads/main/Snow.js"
