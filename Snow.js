@@ -1,124 +1,122 @@
-// Snoverlay2 - CYANIDE compatible (pure Core Graphics white dot, no CIFilter)
+// @name Snoverlay2
+// @param enabled bool true
+// @param numSnowflakes number 160
+// @param flakeScale number 0.35
+// @param fallSpeed number 20.0
+// @param wind number 5.0
+// @param flakeColor string #FFFFFF
+// @param customImagePath string
 
-const CONFIG = {
-  birthRate: 160,
-  scale: 0.35,
-  velocity: 20.0,
-  wind: 5.0,
-  dotDiameter: 12,
-  tag: 20261230,
-};
+(function (hookTarget) {
+  const cfg = {
+    enabled: typeof enabled === "undefined" ? true : Boolean(enabled),
+    count: typeof numSnowflakes === "undefined" ? 160 : Number(numSnowflakes),
+    scale: typeof flakeScale === "undefined" ? 0.35 : Number(flakeScale),
+    speed: typeof fallSpeed === "undefined" ? 20.0 : Number(fallSpeed),
+    wind: typeof wind === "undefined" ? 5.0 : Number(wind),
+    colorHex: typeof flakeColor === "undefined" ? "#FFFFFF" : String(flakeColor),
+  };
 
-function makeDotCGImage(diameter = 12) {
-  const scale = UIScreen.mainScreen.scale || 2;
-  const px = Math.max(2, Math.round(diameter * scale));
-  const colorSpace = CGColorSpaceCreateDeviceRGB();
-  if (!colorSpace) return null;
+  if (!cfg.enabled) return;
 
-  const ctx = CGBitmapContextCreate(
-    null,
-    px,
-    px,
-    8,
-    px * 4,
-    colorSpace,
-    1 // kCGImageAlphaPremultipliedLast
-  );
-  if (!ctx) {
-    CGColorSpaceRelease(colorSpace);
+  function parseHexRGBA(hex) {
+    const clean = hex.replace("#", "").trim();
+    const full =
+      clean.length === 3
+        ? clean.split("").map((c) => c + c).join("")
+        : clean.padEnd(6, "F").slice(0, 6);
+    return [
+      parseInt(full.slice(0, 2), 16) / 255,
+      parseInt(full.slice(2, 4), 16) / 255,
+      parseInt(full.slice(4, 6), 16) / 255,
+      1,
+    ];
+  }
+
+  function makeDotCGImage(diameter, rgba) {
+    const scale = (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.scale) || 2;
+    const px = Math.max(4, Math.round(diameter * scale));
+    const cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return null;
+
+    const ctx = CGBitmapContextCreate(null, px, px, 8, px * 4, cs, 1);
+    if (!ctx) {
+      CGColorSpaceRelease(cs);
+      return null;
+    }
+
+    CGContextClearRect(ctx, { origin: { x: 0, y: 0 }, size: { width: px, height: px } });
+    CGContextSetRGBFillColor(ctx, rgba[0], rgba[1], rgba[2], rgba[3]);
+    CGContextFillEllipseInRect(ctx, { origin: { x: 0, y: 0 }, size: { width: px, height: px } });
+
+    const img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    return img;
+  }
+
+  function resolveHostLayer(target) {
+    if (!target) return null;
+    if (target.layer) return target.layer;
+    if (target.view && target.view.layer) return target.view.layer;
+    if (target.addSublayer) return target;
     return null;
   }
 
-  CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
-  CGContextFillEllipseInRect(ctx, {
-    origin: { x: 0, y: 0 },
-    size: { width: px, height: px },
-  });
+  const hostLayer =
+    resolveHostLayer(hookTarget) ||
+    resolveHostLayer(globalThis.__cyanideTarget) ||
+    (typeof UIApplication !== "undefined" &&
+      UIApplication.sharedApplication &&
+      UIApplication.sharedApplication.keyWindow &&
+      UIApplication.sharedApplication.keyWindow.layer) ||
+    null;
 
-  const img = CGBitmapContextCreateImage(ctx);
-  CGContextRelease(ctx);
-  CGColorSpaceRelease(colorSpace);
-  return img;
-}
-
-function getKeyWindow() {
-  const app = UIApplication.sharedApplication;
-  if (!app) return null;
-
-  if (app.connectedScenes) {
-    const scenes = app.connectedScenes.allObjects || [];
-    for (let i = 0; i < scenes.length; i++) {
-      const scene = scenes[i];
-      if (scene.activationState === 0 && scene.windows && scene.windows.length > 0) {
-        return scene.windows[0];
-      }
-    }
-  }
-  return app.keyWindow || (app.windows && app.windows[0]) || null;
-}
-
-function removeExistingOverlay(rootLayer) {
-  if (!rootLayer || !rootLayer.sublayers) return;
-  const sublayers = Array.from(rootLayer.sublayers);
-  for (let i = 0; i < sublayers.length; i++) {
-    const layer = sublayers[i];
-    if (layer.name === "Snoverlay2Emitter") {
-      layer.removeFromSuperlayer();
-    }
-  }
-}
-
-function startSnoverlay2() {
-  const window = getKeyWindow();
-  if (!window || !window.layer) {
-    console.log("Snoverlay2: no keyWindow/layer found");
+  if (!hostLayer) {
+    console.log("Snoverlay2: no host layer on hook target");
     return;
   }
 
-  removeExistingOverlay(window.layer);
+  const bounds =
+    (hookTarget && hookTarget.bounds) ||
+    (hostLayer.bounds) ||
+    (typeof UIScreen !== "undefined" && UIScreen.mainScreen && UIScreen.mainScreen.bounds) ||
+    { origin: { x: 0, y: 0 }, size: { width: 390, height: 844 } };
 
-  const bounds = window.bounds || UIScreen.mainScreen.bounds;
-  const width = bounds.size.width;
-  const height = bounds.size.height;
-
-  const dotImage = makeDotCGImage(CONFIG.dotDiameter);
-  if (!dotImage) {
-    console.log("Snoverlay2: failed to create CGImage dot");
+  const w = bounds.size.width;
+  const h = bounds.size.height;
+  const dotImg = makeDotCGImage(12, parseHexRGBA(cfg.colorHex));
+  if (!dotImg) {
+    console.log("Snoverlay2: dot CGImage failed");
     return;
   }
 
   const emitter = CAEmitterLayer.layer();
   emitter.name = "Snoverlay2Emitter";
-  emitter.frame = { origin: { x: 0, y: 0 }, size: { width, height } };
-  emitter.emitterPosition = { x: width / 2, y: -10 };
-  emitter.emitterSize = { width, height: 1 };
-  emitter.emitterShape = "line"; // kCAEmitterLayerLine
-  emitter.emitterMode = "surface"; // kCAEmitterLayerSurface
-  emitter.birthRate = 1.0;
+  emitter.frame = { origin: { x: 0, y: 0 }, size: { width: w, height: h } };
+  emitter.emitterPosition = { x: w / 2, y: -12 };
+  emitter.emitterSize = { width: w, height: 1 };
+  emitter.emitterShape = "line";
+  emitter.emitterMode = "surface";
 
   const cell = CAEmitterCell.emitterCell();
-  cell.name = "snowDot";
-  cell.contents = dotImage;
-  cell.birthRate = CONFIG.birthRate;
-  cell.lifetime = Math.max(8, height / Math.max(CONFIG.velocity, 1));
-  cell.lifetimeRange = 2.0;
-  cell.velocity = CONFIG.velocity;
-  cell.velocityRange = 12.0;
-  cell.emissionLongitude = Math.PI; // straight down
+  cell.contents = dotImg;
+  cell.birthRate = cfg.count;
+  cell.lifetime = Math.max(8, h / Math.max(cfg.speed, 1));
+  cell.lifetimeRange = 2.5;
+  cell.velocity = cfg.speed;
+  cell.velocityRange = 14;
+  cell.emissionLongitude = Math.PI;
   cell.emissionRange = 0.25;
-  cell.xAcceleration = CONFIG.wind;
-  cell.yAcceleration = 6.0;
-  cell.scale = CONFIG.scale;
+  cell.xAcceleration = cfg.wind;
+  cell.scale = cfg.scale;
   cell.scaleRange = 0.15;
-  cell.alphaSpeed = -0.02;
 
   emitter.emitterCells = [cell];
-  emitter.zPosition = 9999;
+  hostLayer.addSublayer(emitter);
 
-  window.layer.addSublayer(emitter);
-  CGImageRelease(dotImage);
-
-  console.log(`Snoverlay2 active: ${CONFIG.birthRate} white dots (w=${width}, h=${height})`);
-}
-
-startSnoverlay2();
+  if (typeof CGImageRelease === "function") {
+    CGImageRelease(dotImg);
+  }
+  console.log("Snoverlay2 attached to target layer");
+})(typeof target !== "undefined" ? target : null);
